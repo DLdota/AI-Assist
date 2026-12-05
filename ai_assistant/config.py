@@ -39,11 +39,29 @@ DEFAULT_CLOUD_CFG = {
     "models_by_host": {},
 }
 
+# Codex CLI: uses the ChatGPT account already signed in via `codex login`.
+DEFAULT_CODEX_CFG = {
+    "cli_path": "",              # empty = auto-detect `codex` in PATH / common install dirs
+    "model": "default",          # "default" = do not pass -m, use Codex's configured model
+    "reasoning_effort": "default",  # global fallback
+    "chat_reasoning_effort": "medium",  # inherit | minimal | low | medium | high | xhigh
+    "deep_reasoning_effort": "high",   # inherit | minimal | low | medium | high | xhigh
+    "struct_reasoning_effort": "medium",
+    "model_verbosity": "medium",      # default | low | medium | high (Responses API)
+    "context_length": 128000,
+    "max_output_tokens": 8000,
+    "extra_args": "",            # extra `codex exec` arguments, e.g. -c key=value
+    "saved_models": ["default", "gpt-5-codex", "gpt-5"],
+}
+
+PROVIDER_MODES = ("ollama", "cloud", "codex")
+
 DEFAULT_CFG = {
     "config_version": 2,
-    "active_mode": "ollama",  # "ollama" | "cloud"
+    "active_mode": "ollama",  # "ollama" | "cloud" | "codex"
     "ollama": dict(DEFAULT_OLLAMA_CFG),
     "cloud": dict(DEFAULT_CLOUD_CFG),
+    "codex": dict(DEFAULT_CODEX_CFG),
     "timeout": 300,
     "language": "Russian",  # model response language
     "interface_language": "Russian",
@@ -180,8 +198,12 @@ def load_cfg():
         except (TypeError, ValueError):
             limits[key] = default
     cfg["deep_output_limits"] = limits
-    if cfg.get("active_mode") not in ("ollama", "cloud"):
+    if cfg.get("active_mode") not in PROVIDER_MODES:
         cfg["active_mode"] = "ollama"
+    if not isinstance(cfg.get("codex"), dict):
+        cfg["codex"] = dict(DEFAULT_CODEX_CFG)
+    if not str(cfg["codex"].get("model", "") or "").strip():
+        cfg["codex"]["model"] = "default"
     cfg["theme"] = normalize_theme_name(cfg.get("theme"), ("Dark", "Light", "Midnight"), "Dark")
     cfg["ui_theme"] = normalize_theme_name(cfg.get("ui_theme"), ("Light", "Dark"), "Light")
 

@@ -50,7 +50,7 @@ class _Handler(ida_kernwin.action_handler_t):
 
 class AIPlugin(ida_idaapi.plugin_t):
     flags = ida_idaapi.PLUGIN_KEEP
-    comment = "Modular AI Assistant for IDA Pro 9.4 (Ollama & Cloud APIs)"
+    comment = "Modular AI Assistant for IDA Pro 9.4 (Ollama, Cloud APIs & Codex CLI)"
     help = "Edit -> AI Assistant"
     wanted_name = "Ollama AI Assistant"
     wanted_hotkey = "Ctrl-Alt-A"

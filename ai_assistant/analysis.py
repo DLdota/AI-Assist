@@ -355,7 +355,13 @@ def execute_json_request_with_retry(
 
 def log_request_metrics(cfg, meta):
     est_tag = " (approx)" if meta.get("tokens_estimated") else ""
-    cost_str = f"${meta['cost_usd']:.6f}" if meta.get("provider") == "cloud" else "$0.000000 (local)"
+    provider = meta.get("provider")
+    if provider == "cloud":
+        cost_str = f"${meta['cost_usd']:.6f}"
+    elif provider == "codex":
+        cost_str = "n/a (ChatGPT subscription)"
+    else:
+        cost_str = "$0.000000 (local)"
     log_msg(
         "INFO",
         "Metrics",

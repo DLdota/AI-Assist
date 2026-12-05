@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-Unified HTTP / Streaming / Non-Streaming LLM client for Ollama and OpenAI-compatible APIs.
+Unified HTTP / Streaming / Non-Streaming LLM client for Ollama and OpenAI-compatible APIs,
+plus the Codex CLI (ChatGPT account) backend dispatched from chat_completion().
 Includes token accounting, cost calculation, finish_reason normalization, and retry logic.
 """
 import io
@@ -186,7 +187,7 @@ def _fit_messages_to_context_budget(cfg, messages, max_output_tokens, stage="req
     """
     mode, prof = get_active_profile(cfg)
     context_limit = int(
-        (prof.get("context_length") or 8192) if mode == "cloud" else (prof.get("num_ctx") or 8192)
+        (prof.get("context_length") or 8192) if mode in ("cloud", "codex") else (prof.get("num_ctx") or 8192)
     )
     context_limit = max(1024, context_limit)
     usable_limit = int(context_limit * 0.90)
@@ -283,6 +284,21 @@ def fetch_available_models(cfg):
     if current and current not in saved:
         saved.insert(0, current)
 
+    if mode == "codex":
+        # Codex App Server exposes the account's currently available models.
+        # Keep the saved list as a graceful fallback for older CLI versions/offline use.
+        try:
+            from .codex_cli import list_available_models
+            models = list_available_models(prof, cfg, timeout=30)
+            if "default" not in models:
+                models.insert(0, "default")
+            return models, True
+        except Exception as e:
+            log_msg("DEBUG", "Models", f"Could not fetch Codex models: {e}", cfg)
+            if "default" not in saved:
+                saved.insert(0, "default")
+            return saved, False
+
     try:
         if mode == "cloud":
             data = _http_get_json(cfg, "/models", timeout=12)
@@ -362,6 +378,51 @@ def _normalize_finish_reason(raw_reason):
         return "content_filter"
     return r
 
+def _codex_chat_completion(cfg, prof, messages, stage, chunk_callback, json_mode,
+                           cancel_event, max_output_override, disable_reasoning,
+                           enable_reasoning):
+    """Codex CLI transport; returns the same (text, meta) shape as chat_completion."""
+    from .codex_cli import run_codex_completion  # lazy: codex_cli imports APIError from here
+
+    requested = int(max_output_override or prof.get("max_output_tokens", 8000))
+    # Codex cannot cap output tokens, but the guard still protects the context window
+    # (old chat turns are dropped; code and the current prompt are never truncated).
+    messages, _ = _fit_messages_to_context_budget(cfg, messages, requested, stage=stage)
+    prompt_text_joined = "\n".join(str(m.get("content", "")) for m in messages)
+
+    raw_output, info = run_codex_completion(
+        cfg, prof, messages, stage=stage, chunk_callback=chunk_callback,
+        json_mode=json_mode, cancel_event=cancel_event,
+        disable_reasoning=disable_reasoning, enable_reasoning=enable_reasoning,
+    )
+    clean_output = strip_thinking_blocks(raw_output)
+
+    estimated = False
+    prompt_tokens = info.get("prompt_tokens")
+    completion_tokens = info.get("completion_tokens")
+    if prompt_tokens is None:
+        prompt_tokens, estimated = estimate_tokens(prompt_text_joined), True
+    if completion_tokens is None:
+        completion_tokens, estimated = estimate_tokens(raw_output), True
+    cached = max(0, min(int(info.get("cached_tokens") or 0), int(prompt_tokens)))
+    meta = {
+        "provider": "codex",
+        "model": prof.get("model", ""),
+        "stage": stage,
+        "finish_reason": "stop",
+        "prompt_tokens": int(prompt_tokens),
+        "cached_prompt_tokens": cached,
+        "completion_tokens": int(completion_tokens),
+        "total_tokens": int(prompt_tokens) + int(completion_tokens),
+        "tokens_estimated": estimated,
+        "cost_usd": 0.0,  # billed against the ChatGPT subscription, not per token
+        "duration": float(info.get("duration", 0.0)),
+        "reasoning_chars": int(info.get("reasoning_chars", 0)),
+        "content_chars": len(raw_output),
+    }
+    return clean_output, meta
+
+
 def chat_completion(
     cfg,
     messages,
@@ -382,6 +443,14 @@ def chat_completion(
     model = prof.get("model", "")
     timeout = int(cfg.get("timeout", 300))
     prompt_text_joined = "\n".join(str(m.get("content", "")) for m in messages)
+
+    if mode == "codex":
+        return _codex_chat_completion(
+            cfg, prof, messages, stage=stage, chunk_callback=chunk_callback,
+            json_mode=json_mode, cancel_event=cancel_event,
+            max_output_override=max_output_override,
+            disable_reasoning=disable_reasoning, enable_reasoning=enable_reasoning,
+        )
 
     if mode == "cloud":
         url = clean_host(prof["host"]) + "/chat/completions"

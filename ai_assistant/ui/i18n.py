@@ -277,3 +277,41 @@ _TRANSLATIONS["Chinese"].update({
     "Цена Input из кэша (за 1M):": "缓存输入价格（每 1M）：",
     "Цена входных токенов из кэша провайдера; 0 — как обычный Input": "提供商缓存命中的输入价格；0 = 与普通输入相同",
 })
+
+_TRANSLATIONS["English"].update({
+    "Codex CLI (аккаунт ChatGPT)": "Codex CLI (ChatGPT account)",
+    "Codex CLI": "Codex CLI",
+    "Запросы идут через установленный Codex CLI (`codex exec`) и уже выполненный вход в ChatGPT (`codex login`). API-ключ не нужен; плагин не читает и не копирует токены. Запросы расходуют лимиты подписки ChatGPT.":
+        "Requests go through the installed Codex CLI (`codex exec`) and your existing ChatGPT sign-in (`codex login`). No API key is needed; the plugin never reads or copies tokens. Requests use your ChatGPT subscription limits.",
+    "Авто (поиск codex в PATH)": "Auto (look up codex in PATH)",
+    "Обзор…": "Browse…",
+    "Путь к codex:": "Path to codex:",
+    "Модель Codex:": "Codex model:",
+    "default — модель из настроек самого Codex (~/.codex/config.toml)": "default = the model configured in Codex itself (~/.codex/config.toml)",
+    "Используется для планирования контекста; Codex CLI не ограничивает длину ответа": "Used for context planning; Codex CLI does not cap the answer length",
+    "Доп. аргументы codex exec:": "Extra codex exec arguments:",
+    "Проверить вход": "Check sign-in",
+    "Войти (codex login)": "Sign in (codex login)",
+    "Запущен `codex login`: завершите вход в браузере (Sign in with ChatGPT), затем нажмите «Проверить вход». Если браузер не открылся, выполните `codex login` в терминале.":
+        "`codex login` started: finish signing in in the browser (Sign in with ChatGPT), then press \"Check sign-in\". If no browser opened, run `codex login` in a terminal.",
+    "Codex CLI (аккаунт ChatGPT)": "Codex CLI (ChatGPT account)",
+})
+_TRANSLATIONS["Chinese"].update({
+    "Codex CLI (аккаунт ChatGPT)": "Codex CLI（ChatGPT 账号）",
+    "Codex CLI": "Codex CLI",
+    "Запросы идут через установленный Codex CLI (`codex exec`) и уже выполненный вход в ChatGPT (`codex login`). API-ключ не нужен; плагин не читает и не копирует токены. Запросы расходуют лимиты подписки ChatGPT.":
+        "请求通过已安装的 Codex CLI（`codex exec`）和已有的 ChatGPT 登录（`codex login`）发送。无需 API 密钥；插件不会读取或复制令牌。请求会消耗 ChatGPT 订阅额度。",
+    "Авто (поиск codex в PATH)": "自动（在 PATH 中查找 codex）",
+    "Обзор…": "浏览…",
+    "Путь к codex:": "codex 路径：",
+    "Модель Codex:": "Codex 模型：",
+    "default — модель из настроек самого Codex (~/.codex/config.toml)": "default = Codex 自身配置的模型（~/.codex/config.toml）",
+    "Используется для планирования контекста; Codex CLI не ограничивает длину ответа": "用于上下文规划；Codex CLI 不限制回答长度",
+    "Доп. аргументы codex exec:": "codex exec 额外参数：",
+    "Проверить вход": "检查登录",
+    "Войти (codex login)": "登录（codex login）",
+    "Запущен `codex login`: завершите вход в браузере (Sign in with ChatGPT), затем нажмите «Проверить вход». Если браузер не открылся, выполните `codex login` в терминале.":
+        "已启动 `codex login`：请在浏览器中完成登录（Sign in with ChatGPT），然后点击“检查登录”。如果浏览器未打开，请在终端运行 `codex login`。",
+    "Codex CLI (аккаунт ChatGPT)": "Codex CLI（ChatGPT 账号）",
+})
+_TRANSLATIONS["English"].update({"Codex CLI (аккаунт ChatGPT)": "Codex CLI (ChatGPT account)"})

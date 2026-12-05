@@ -8,13 +8,15 @@ import json
 import threading
 from PySide6 import QtCore, QtGui, QtWidgets
 from ..api import fetch_available_models
-from ..config import DEFAULT_CLOUD_CFG, DEFAULT_OLLAMA_CFG, clean_host
+from ..config import DEFAULT_CLOUD_CFG, DEFAULT_CODEX_CFG, DEFAULT_OLLAMA_CFG, PROVIDER_MODES, clean_host
+from .. import codex_cli
 from .i18n import tr, translate_widget_tree
 from ..config import normalize_theme_name
 from .theme import UI_THEME_LABELS, build_stylesheet, make_qpalette, ui_theme
 
 class SettingsDialog(QtWidgets.QDialog):
     models_loaded = QtCore.Signal(str, object, bool, str)
+    codex_status_ready = QtCore.Signal(bool, str)
 
     def __init__(self, cfg, parent=None):
         super().__init__(parent)
@@ -24,7 +26,9 @@ class SettingsDialog(QtWidgets.QDialog):
         self.setMinimumSize(650, 560)
         self.resize(760, 680)
         self.models_loaded.connect(self._on_models_loaded)
+        self.codex_status_ready.connect(self._on_codex_status)
         self._model_fetch_buttons = {}
+        self._codex_models_requested = False
 
         self._apply_ui_theme()
 
@@ -38,7 +42,9 @@ class SettingsDialog(QtWidgets.QDialog):
         self.mode_combo = QtWidgets.QComboBox()
         self.mode_combo.addItem(tr("Локальная модель (Ollama)", self.ui_language), "ollama")
         self.mode_combo.addItem(tr("Облачный API (OpenAI-Compatible)", self.ui_language), "cloud")
-        idx = 1 if self.cfg_copy.get("active_mode") == "cloud" else 0
+        self.mode_combo.addItem(tr("Codex CLI (аккаунт ChatGPT)", self.ui_language), "codex")
+        active = self.cfg_copy.get("active_mode")
+        idx = PROVIDER_MODES.index(active) if active in PROVIDER_MODES else 0
         self.mode_combo.setCurrentIndex(idx)
         mode_box.addWidget(self.mode_combo, 1)
         main_lay.addLayout(mode_box)
@@ -46,11 +52,13 @@ class SettingsDialog(QtWidgets.QDialog):
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.addTab(self._build_ollama_tab(), tr("Ollama (Локально)", self.ui_language))
         self.tabs.addTab(self._build_cloud_tab(), tr("Облачные API", self.ui_language))
+        self.tabs.addTab(self._build_codex_tab(), tr("Codex CLI", self.ui_language))
         self.tabs.addTab(self._build_general_tab(), tr("Общие", self.ui_language))
         self.tabs.addTab(self._build_prompts_tab(), tr("Промпты и API", self.ui_language))
         self.tabs.setCurrentIndex(idx)
         main_lay.addWidget(self.tabs, 1)
         self.mode_combo.currentIndexChanged.connect(lambda i: self.tabs.setCurrentIndex(i))
+        self.tabs.currentChanged.connect(self._on_settings_tab_changed)
 
         bb = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.StandardButton.Save | QtWidgets.QDialogButtonBox.StandardButton.Cancel
@@ -62,6 +70,10 @@ class SettingsDialog(QtWidgets.QDialog):
         bb.rejected.connect(self.reject)
         main_lay.addWidget(bb)
         translate_widget_tree(self, self.ui_language)
+        # If Codex is the active provider, refresh its model list in the background.
+        # Otherwise refresh lazily when the user opens the Codex tab.
+        if idx == 2:
+            QtCore.QTimer.singleShot(0, self._fetch_codex_models)
 
     def _scroll_page(self, content):
         area = QtWidgets.QScrollArea()
@@ -338,6 +350,154 @@ class SettingsDialog(QtWidgets.QDialog):
         outer.addStretch(1)
         return self._scroll_page(page)
 
+    def _build_codex_tab(self):
+        w = QtWidgets.QWidget()
+        lay = QtWidgets.QFormLayout(w)
+        xc = self.cfg_copy.get("codex") or dict(DEFAULT_CODEX_CFG)
+
+        info = QtWidgets.QLabel(tr(
+            "Запросы идут через установленный Codex CLI (`codex exec`) и уже выполненный вход в ChatGPT "
+            "(`codex login`). API-ключ не нужен; плагин не читает и не копирует токены. "
+            "Запросы расходуют лимиты подписки ChatGPT.", self.ui_language))
+        info.setWordWrap(True)
+        lay.addRow(info)
+
+        path_row = QtWidgets.QHBoxLayout()
+        self.cx_path = QtWidgets.QLineEdit(str(xc.get("cli_path", "")))
+        self.cx_path.setPlaceholderText(tr("Авто (поиск codex в PATH)", self.ui_language))
+        path_row.addWidget(self.cx_path, 1)
+        btn_browse = QtWidgets.QPushButton(tr("Обзор…", self.ui_language))
+        btn_browse.clicked.connect(self._browse_codex_path)
+        path_row.addWidget(btn_browse)
+        lay.addRow(tr("Путь к codex:", self.ui_language), path_row)
+
+        model_row = QtWidgets.QHBoxLayout()
+        self.cx_model = QtWidgets.QComboBox()
+        self.cx_model.setEditable(True)
+        saved = list(xc.get("saved_models") or DEFAULT_CODEX_CFG["saved_models"])
+        cur = str(xc.get("model", "default") or "default")
+        if cur not in saved:
+            saved.insert(0, cur)
+        self.cx_model.addItems(saved)
+        self.cx_model.setCurrentText(cur)
+        self.cx_model.setToolTip(tr("default — модель из настроек самого Codex (~/.codex/config.toml)", self.ui_language))
+        self._codex_efforts_by_model = {}
+        self.cx_model.currentTextChanged.connect(self._update_codex_effort_options)
+        model_row.addWidget(self.cx_model, 1)
+
+        self.cx_models_btn = QtWidgets.QPushButton(tr("Обновить список", self.ui_language))
+        self._model_fetch_buttons["codex"] = self.cx_models_btn
+        self.cx_models_btn.clicked.connect(self._fetch_codex_models)
+        model_row.addWidget(self.cx_models_btn)
+        lay.addRow(tr("Модель Codex:", self.ui_language), model_row)
+
+        self.cx_effort = QtWidgets.QComboBox()
+        for value in ("default", "minimal", "low", "medium", "high", "xhigh"):
+            self.cx_effort.addItem(value, value)
+        self.cx_effort.setCurrentIndex(max(0, self.cx_effort.findData(str(xc.get("reasoning_effort", "default")))))
+        lay.addRow(tr("Общий Reasoning Effort:", self.ui_language), self.cx_effort)
+
+        self.cx_chat_effort = QtWidgets.QComboBox()
+        self.cx_deep_effort = QtWidgets.QComboBox()
+        self.cx_struct_effort = QtWidgets.QComboBox()
+        effort_options = (("inherit", "Общий"), ("minimal", "Minimal"), ("low", "Low"),
+                          ("medium", "Medium"), ("high", "High"), ("xhigh", "XHigh"))
+        for combo, key, fallback in (
+            (self.cx_chat_effort, "chat_reasoning_effort", "medium"),
+            (self.cx_deep_effort, "deep_reasoning_effort", "high"),
+            (self.cx_struct_effort, "struct_reasoning_effort", "medium"),
+        ):
+            for value, label in effort_options:
+                combo.addItem(label, value)
+            combo.setCurrentIndex(max(0, combo.findData(str(xc.get(key, fallback)))))
+        lay.addRow(tr("Reasoning для чата:", self.ui_language), self.cx_chat_effort)
+        lay.addRow(tr("Reasoning для Deep Scan:", self.ui_language), self.cx_deep_effort)
+        lay.addRow(tr("Reasoning для C++ Struct:", self.ui_language), self.cx_struct_effort)
+
+        self.cx_verbosity = QtWidgets.QComboBox()
+        for value in ("default", "low", "medium", "high"):
+            self.cx_verbosity.addItem(value, value)
+        self.cx_verbosity.setCurrentIndex(max(0, self.cx_verbosity.findData(str(xc.get("model_verbosity", "medium")))))
+        self.cx_verbosity.setToolTip(tr("Поддерживается моделями GPT-5 через Responses API; другие модели могут игнорировать параметр.", self.ui_language))
+        lay.addRow(tr("Verbosity:", self.ui_language), self.cx_verbosity)
+
+        self.cx_ctx = QtWidgets.QSpinBox()
+        self.cx_ctx.setRange(8192, 2000000)
+        self.cx_ctx.setSingleStep(8192)
+        self.cx_ctx.setValue(int(xc.get("context_length", 128000)))
+        lay.addRow(tr("Context Length:", self.ui_language), self.cx_ctx)
+
+        self.cx_max_out = QtWidgets.QSpinBox()
+        self.cx_max_out.setRange(512, 65536)
+        self.cx_max_out.setSingleStep(512)
+        self.cx_max_out.setValue(int(xc.get("max_output_tokens", 8000)))
+        self.cx_max_out.setToolTip(tr("Используется для планирования контекста; Codex CLI не ограничивает длину ответа", self.ui_language))
+        lay.addRow(tr("Max Output Tokens:", self.ui_language), self.cx_max_out)
+
+        self.cx_args = QtWidgets.QLineEdit(str(xc.get("extra_args", "")))
+        self.cx_args.setPlaceholderText('-c model_provider="..."')
+        lay.addRow(tr("Доп. аргументы codex exec:", self.ui_language), self.cx_args)
+
+        btn_row = QtWidgets.QHBoxLayout()
+        self.cx_btn_check = QtWidgets.QPushButton(tr("Проверить вход", self.ui_language))
+        self.cx_btn_check.clicked.connect(self._check_codex_status)
+        btn_row.addWidget(self.cx_btn_check)
+        btn_login = QtWidgets.QPushButton(tr("Войти (codex login)", self.ui_language))
+        btn_login.clicked.connect(self._start_codex_login)
+        btn_row.addWidget(btn_login)
+        btn_row.addStretch(1)
+        lay.addRow(btn_row)
+
+        self.cx_status = QtWidgets.QLabel("")
+        self.cx_status.setWordWrap(True)
+        self.cx_status.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        lay.addRow(self.cx_status)
+        return self._scroll_page(w)
+
+    def _codex_prof_from_ui(self):
+        return {"cli_path": self.cx_path.text().strip()}
+
+    def _browse_codex_path(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, tr("Путь к codex:", self.ui_language))
+        if path:
+            self.cx_path.setText(path)
+
+    def _check_codex_status(self):
+        prof = self._codex_prof_from_ui()
+        cfg = copy.deepcopy(self.cfg_copy)
+        self.cx_btn_check.setEnabled(False)
+        self.cx_status.setText(tr("Загрузка…", self.ui_language))
+
+        def worker():
+            try:
+                ok, text = codex_cli.check_login_status(prof, cfg)
+            except Exception as exc:
+                ok, text = False, str(exc)
+            try:
+                self.codex_status_ready.emit(bool(ok), text)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=worker, name="IDA-AI-CodexStatus", daemon=True).start()
+
+    @QtCore.Slot(bool, str)
+    def _on_codex_status(self, ok, text):
+        self.cx_btn_check.setEnabled(True)
+        mark = "\u2714 " if ok else "\u2716 "
+        self.cx_status.setText(mark + text)
+
+    def _start_codex_login(self):
+        try:
+            codex_cli.start_login(self._codex_prof_from_ui(), copy.deepcopy(self.cfg_copy))
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "Codex CLI", str(exc))
+            return
+        QtWidgets.QMessageBox.information(
+            self, "Codex CLI",
+            tr("Запущен `codex login`: завершите вход в браузере (Sign in with ChatGPT), "
+               "затем нажмите «Проверить вход». Если браузер не открылся, выполните `codex login` в терминале.",
+               self.ui_language))
+
     def _build_prompts_tab(self):
         page = QtWidgets.QWidget()
         outer = QtWidgets.QVBoxLayout(page)
@@ -372,7 +532,7 @@ class SettingsDialog(QtWidgets.QDialog):
             except Exception as exc:
                 models, ok, error = [], False, str(exc)
             try:
-                self.models_loaded.emit(mode, list(models or []), bool(ok), error)
+                self.models_loaded.emit(mode, models or [], bool(ok), error)
             except RuntimeError:
                 pass
 
@@ -385,8 +545,36 @@ class SettingsDialog(QtWidgets.QDialog):
         button = self._model_fetch_buttons.get(mode)
         if button:
             button.setEnabled(True)
-            button.setText(tr("Загрузить список", self.ui_language) if mode == "ollama" else tr("Список моделей API", self.ui_language))
-        if mode == "ollama":
+            label = (
+                tr("Загрузить список", self.ui_language) if mode == "ollama"
+                else tr("Обновить список", self.ui_language) if mode == "codex"
+                else tr("Список моделей API", self.ui_language)
+            )
+            button.setText(label)
+        if mode == "codex":
+            if ok and models:
+                current = self.cx_model.currentText().strip()
+                self._codex_efforts_by_model = dict(getattr(models, "efforts_by_model", {}) or {})
+                self.cx_model.blockSignals(True)
+                self.cx_model.clear()
+                self.cx_model.addItems(models)
+                if current in models:
+                    self.cx_model.setCurrentText(current)
+                elif "default" in models:
+                    self.cx_model.setCurrentText("default")
+                self.cx_model.blockSignals(False)
+                self._update_codex_effort_options(self.cx_model.currentText())
+                self.cx_status.setText(
+                    tr("Доступных моделей: ", self.ui_language) + str(len(models))
+                )
+            else:
+                # Do not erase the user's saved list when App Server is unavailable.
+                details = f"\n{error}" if error else ""
+                self.cx_status.setText(
+                    tr("Не удалось обновить модели Codex. Оставлен сохранённый список.", self.ui_language)
+                    + details
+                )
+        elif mode == "ollama":
             combo = self.ol_model
             title = "Ollama"
             if ok and models:
@@ -418,6 +606,29 @@ class SettingsDialog(QtWidgets.QDialog):
                     + (f"\n{error}" if error else ""),
                 )
 
+    def _update_codex_effort_options(self, model_name):
+        """Limit effort selectors to the selected model's advertised capabilities."""
+        supported = self._codex_efforts_by_model.get(str(model_name or "").strip())
+        # For default/unknown/older App Server metadata, keep the full CLI-compatible set.
+        values = list(supported) if supported else ["minimal", "low", "medium", "high", "xhigh"]
+        combos = (getattr(self, "cx_effort", None), getattr(self, "cx_chat_effort", None),
+                  getattr(self, "cx_deep_effort", None), getattr(self, "cx_struct_effort", None))
+        for combo in combos:
+            if combo is None:
+                continue
+            previous = combo.currentData()
+            is_stage = combo is not self.cx_effort
+            allowed = (["inherit"] if is_stage else ["default"]) + values
+            combo.blockSignals(True)
+            combo.clear()
+            for value in allowed:
+                label = "Общий" if value == "inherit" else value.capitalize()
+                combo.addItem(label, value)
+            if previous not in allowed:
+                previous = "inherit" if is_stage else "default"
+            combo.setCurrentIndex(max(0, combo.findData(previous)))
+            combo.blockSignals(False)
+
     def _fetch_ollama_models(self):
         temp_cfg = copy.deepcopy(self.cfg_copy)
         temp_cfg["active_mode"] = "ollama"
@@ -430,6 +641,19 @@ class SettingsDialog(QtWidgets.QDialog):
         temp_cfg["cloud"]["host"] = clean_host(self.cl_host.text(), DEFAULT_CLOUD_CFG["host"])
         temp_cfg["cloud"]["api_key"] = self.cl_key.text().strip()
         self._start_model_fetch("cloud", temp_cfg)
+
+
+    def _on_settings_tab_changed(self, index):
+        if index == 2 and not self._codex_models_requested:
+            self._fetch_codex_models()
+
+    def _fetch_codex_models(self):
+        self._codex_models_requested = True
+        temp_cfg = copy.deepcopy(self.cfg_copy)
+        temp_cfg["active_mode"] = "codex"
+        temp_cfg.setdefault("codex", dict(DEFAULT_CODEX_CFG))
+        temp_cfg["codex"]["cli_path"] = self.cx_path.text().strip()
+        self._start_model_fetch("codex", temp_cfg)
 
     def _on_accept(self):
         raw_extra = self.extra_api_edit.toPlainText().strip()
@@ -485,6 +709,25 @@ class SettingsDialog(QtWidgets.QDialog):
             "cached_input_cost_per_1m": float(self.cl_cached_cost.value()),
             "saved_models": cl_items[:100],
             "models_by_host": models_by_host,
+        }
+
+        # Codex CLI profile
+        cx_m = self.cx_model.currentText().strip() or DEFAULT_CODEX_CFG["model"]
+        cx_items = [self.cx_model.itemText(i) for i in range(self.cx_model.count())]
+        if cx_m not in cx_items:
+            cx_items.insert(0, cx_m)
+        out["codex"] = {
+            "cli_path": self.cx_path.text().strip(),
+            "model": cx_m,
+            "reasoning_effort": self.cx_effort.currentData() or "default",
+            "chat_reasoning_effort": self.cx_chat_effort.currentData() or "medium",
+            "deep_reasoning_effort": self.cx_deep_effort.currentData() or "high",
+            "struct_reasoning_effort": self.cx_struct_effort.currentData() or "medium",
+            "model_verbosity": self.cx_verbosity.currentData() or "medium",
+            "context_length": int(self.cx_ctx.value()),
+            "max_output_tokens": int(self.cx_max_out.value()),
+            "extra_args": self.cx_args.text().strip(),
+            "saved_models": cx_items[:50],
         }
 
         # General

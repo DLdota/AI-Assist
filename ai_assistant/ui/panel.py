@@ -1155,11 +1155,24 @@ class Panel(QtWidgets.QWidget):
 
     def update_provider_badge(self):
         mode, _ = get_active_profile(self.ctl.cfg)
-        is_cloud = mode == "cloud"
-        self.provider_badge.setText("● API" if is_cloud else "● LOCAL")
-        self.provider_badge.setProperty("pill", "green" if is_cloud else "purple")
-        self.provider_badge.setToolTip(_t(self.ctl, "Облачная API-модель" if is_cloud else "Локальная модель"))
+        if mode == "codex":
+            text, pill, tip = "● CODEX", "blue", "Codex CLI (аккаунт ChatGPT)"
+        elif mode == "cloud":
+            text, pill, tip = "● API", "green", "Облачная API-модель"
+        else:
+            text, pill, tip = "● LOCAL", "purple", "Локальная модель"
+        self.provider_badge.setText(text)
+        self.provider_badge.setProperty("pill", pill)
+        self.provider_badge.setToolTip(_t(self.ctl, tip))
         self._repolish(self.provider_badge)
+
+    @staticmethod
+    def _cost_label(mode, cost, approx=False):
+        if mode == "cloud":
+            return f"~${cost:.4f}" if approx else f"${cost:.4f}"
+        if mode == "codex":
+            return "ChatGPT"
+        return "local"
 
     def _format_metrics(self, meta):
         in_tok = int(meta.get("prompt_tokens", 0) or 0)
@@ -1185,7 +1198,7 @@ class Panel(QtWidgets.QWidget):
         if cached:
             tip += f" · Cache hit: {cached:,} ({cached * 100 // max(1, in_tok)}%)"
         self.idle_tokens.setToolTip(tip)
-        self.idle_cost.setText(f"${cost:.4f}" if mode == "cloud" else "local")
+        self.idle_cost.setText(self._cost_label(mode, cost))
         retries = int(meta.get("retries", 0) or 0)
         self.idle_time.setText(f"{dt:.1f}с · {retries} req" if retries else f"{dt:.1f}с")
 
@@ -1202,7 +1215,7 @@ class Panel(QtWidgets.QWidget):
         self.busy_node.setText(f"{_t(self.ctl, 'Узел')} {done}/{total}")
         self.busy_elapsed.setText(f"{elapsed:.1f}с")
         self.busy_tokens.setText(f"{est}{compact(in_tok)} / {est}{compact(out_tok)} tok")
-        self.busy_cost.setText(f"~${cost:.4f}" if mode == "cloud" else "local")
+        self.busy_cost.setText(self._cost_label(mode, cost, approx=True))
         self._last_metrics = dict(metrics)
 
     def clear_operation_stats(self):

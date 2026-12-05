@@ -1191,7 +1191,7 @@ class Controller(QtCore.QObject):
             # final content is displayed, so reasoning metadata cannot flash in the UI.
             reasoning_on = bool(run_cfg.get("chat_reasoning", False))
             mode, prof = get_active_profile(run_cfg)
-            profile_max = int(prof.get("max_output_tokens" if mode == "cloud" else "num_predict", 2000) or 2000)
+            profile_max = int(prof.get("max_output_tokens" if mode in ("cloud", "codex") else "num_predict", 2000) or 2000)
             chat_cap = max(512, int(run_cfg.get("chat_max_output_tokens", 8192) or 8192))
             out_limit = min(profile_max, chat_cap)
             txt = meta = None
